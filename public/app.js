@@ -1158,13 +1158,8 @@ const MODEL_NAMES = { 'claude-haiku-5-5': 'Claude Haiku 5.5', 'claude-sonnet-5-5
 const MODEL_COLORS = ['var(--accent)', 'var(--moderate)', 'var(--sensitive)', '#5B7FD6', '#9A6BD1', 'var(--unknown)'];
 const usd = v => v == null ? '–' : v === 0 ? t('d_free') : `$${v < 0.01 ? v.toFixed(4) : v < 0.1 ? v.toFixed(3) : v.toFixed(2)}`;
 
-const adminToken = (() => {
-  try {
-    const p = new URLSearchParams(location.search), tok = p.get('admin');
-    if (tok) { sessionStorage.setItem('taza-admin', tok); history.replaceState(null, '', location.pathname); }
-    return sessionStorage.getItem('taza-admin') || '';
-  } catch { return ''; }
-})();
+// Set when a team member signed in on the admin page in this tab (never taken from the URL: a URL ends up in history and logs)
+const adminToken = (() => { try { return sessionStorage.getItem('taza-admin') || ''; } catch { return ''; } })();
 // The accuracy test: score, how it was checked, and every question with its expected fact
 async function loadEval() {
   const e = await fetch('/api/eval').then(r => r.json()).catch(() => ({}));
@@ -1189,7 +1184,12 @@ async function loadGaps(refresh = false) {
   $('#gapsBox').hidden = false;
   if (!gaps || refresh) {
     $('#gapsList').innerHTML = `<li class="muted">${esc(t('gp_loading'))}</li>`;
-    gaps = await fetch(`/api/admin/gaps${refresh ? '?refresh=1' : ''}`, { headers: { 'x-admin-token': adminToken } }).then(r => r.json()).catch(() => ({ error: t('req_failed') }));
+    gaps = await fetch(`/api/admin/gaps${refresh ? '?refresh=1' : ''}`, { headers: { 'x-admin-token': adminToken } }).then(r => {
+      // An expired sign-in: forget it, so it is not sent again on every visit
+      if (r.status === 401) { try { sessionStorage.removeItem('taza-admin'); } catch {} $('#gapsBox').hidden = true; $('#addResearch').hidden = true; return null; }
+      return r.json();
+    }).catch(() => ({ error: t('req_failed') }));
+    if (!gaps) return;
   }
   renderGaps();
 }
@@ -1279,3 +1279,23 @@ addEventListener('online', renderOnline);
 addEventListener('offline', renderOnline);
 document.addEventListener('taza:lang', renderOnline);
 renderOnline();
+
+// ---------- Settings the AAI team changes on the admin page: a notice for visitors, and the model menu ----------
+let siteConfig = { visitor_models: true, notice: {} };
+function renderNotice() {
+  const text = siteConfig.notice?.[I18N.lang] || siteConfig.notice?.en || '';
+  let box = document.getElementById('siteNotice');
+  if (!text) { if (box) box.remove(); return; }
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'siteNotice'; box.className = 'site-notice'; box.setAttribute('role', 'status');
+    document.querySelector('main')?.prepend(box);
+  }
+  box.textContent = text; // plain text only, never HTML
+}
+fetch('/api/config').then(r => r.json()).then(c => {
+  siteConfig = c || siteConfig;
+  if (siteConfig.visitor_models === false) document.querySelectorAll('[data-view="ai"]').forEach(b => { b.hidden = true; });
+  renderNotice();
+}).catch(() => {});
+document.addEventListener('taza:lang', renderNotice);

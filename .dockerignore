@@ -23,3 +23,6 @@ scripts/eval.mjs
 
 # Concept video source and render output (only public/video/ ships)
 video/
+data/settings.json
+data/accounts.json
+data/audit.jsonl

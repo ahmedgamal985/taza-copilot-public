@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>Add research · Taza Copilot</title>
+  <title>Admin · Taza Copilot</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 rx=%2730%27 fill=%27%23C1F11D%27/%3E%3Crect x=%2724%27 y=%2722%27 width=%2714%27 height=%2714%27 rx=%273%27 fill=%27%23141414%27/%3E%3Crect x=%2724%27 y=%2742%27 width=%2714%27 height=%2736%27 rx=%273%27 fill=%27%23141414%27/%3E%3Cpath d=%27M44 25a3 3 0 0 1 3-3h9a28 28 0 0 1 0 56h-9a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3h9a14 14 0 0 0 0-28h-9a3 3 0 0 1-3-3z%27 fill=%27%23141414%27/%3E%3C/svg%3E">
   <meta name="theme-color" content="#141414">
   <link rel="stylesheet" href="style.css">
@@ -23,18 +23,148 @@
   </header>
 
   <main class="admin">
-    <h1 data-i18n="adm_h1">Add research</h1>
-    <p class="lead" data-i18n="adm_lead"></p>
+    <h1 id="admTitle">Admin</h1>
 
     <form id="signin" class="card-form" hidden>
-      <label for="token" data-i18n="adm_token">Admin token</label>
-      <input id="token" type="password" autocomplete="off" required minlength="8" maxlength="200">
-      <small class="muted" data-i18n="adm_token_hint"></small>
+      <div id="pwFields">
+        <label for="username">Username</label>
+        <input id="username" type="text" autocomplete="username" maxlength="60">
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" maxlength="200">
+      </div>
+      <div id="tokenFields" hidden>
+        <label for="token" data-i18n="adm_token">Admin token</label>
+        <input id="token" type="password" autocomplete="off" maxlength="200">
+      </div>
       <button class="primary" type="submit" data-i18n="adm_signin">Open</button>
+      <button id="useToken" class="link-btn" type="button">Sign in with the admin token instead</button>
       <p id="signinMsg" class="error" role="alert"></p>
     </form>
 
-    <div id="panel" hidden>
+    <div id="who" class="adm-who" hidden>
+      <span id="whoText"></span>
+      <span><button id="pwOpen" class="link-btn" type="button">Change my password</button>
+      <button id="signout" class="link-btn" type="button" data-i18n="adm_signout">Sign out</button></span>
+    </div>
+    <form id="pwForm" class="card-form" hidden>
+      <p id="pwLead" class="muted small">Choose a new password: at least 10 characters. A long sentence you can remember is best.</p>
+      <label for="pwCur">Current password</label><input id="pwCur" type="password" autocomplete="current-password" maxlength="200">
+      <label for="pwNew">New password</label><input id="pwNew" type="password" autocomplete="new-password" maxlength="200">
+      <label for="pwNew2">New password again</label><input id="pwNew2" type="password" autocomplete="new-password" maxlength="200">
+      <div class="adm-row"><button class="primary" type="submit">Save the new password</button>
+        <button id="pwCancel" class="link-btn" type="button">Cancel</button></div>
+      <p id="pwMsg" role="status"></p>
+    </form>
+    <nav id="tabs" class="adm-tabs" role="tablist" hidden>
+      <button type="button" data-tab="research" role="tab">Research</button>
+      <button type="button" data-tab="ai" role="tab">AI &amp; key</button>
+      <button type="button" data-tab="instructions" role="tab">Assistant instructions</button>
+      <button type="button" data-tab="site" role="tab">Site</button>
+      <button type="button" data-tab="team" role="tab">Team &amp; roles</button>
+      <button type="button" data-tab="activity" role="tab">Activity</button>
+    </nav>
+
+    <!-- AI provider, model and key (Super Admin) -->
+    <section id="tab-ai" class="adm-tab" hidden>
+      <div class="card-form">
+        <p class="muted small">The AI that writes every answer on the site. The key is stored encrypted on the server and is never shown again: only its last 4 characters.</p>
+        <label for="aiProvider">Provider</label>
+        <select id="aiProvider"></select>
+        <label for="aiKey">API key <span id="aiKeyState" class="muted small"></span></label>
+        <input id="aiKey" type="password" autocomplete="off" maxlength="300" placeholder="Paste a new key to replace the saved one">
+        <div class="adm-row"><button id="aiTest" class="secondary" type="button">Check the key and load models</button>
+          <button id="aiClear" class="link-btn danger" type="button">Remove the saved key</button></div>
+        <p id="aiTestMsg" role="status"></p>
+        <label for="aiModel">Model</label>
+        <select id="aiModel"></select>
+        <small class="muted">For Anthropic, "auto" uses the fast model for simple questions and the stronger one for hard ones.</small>
+        <button id="aiSave" class="primary" type="button">Test and save</button>
+        <p id="aiMsg" role="status"></p>
+      </div>
+    </section>
+
+    <!-- The assistant's instructions (Super Admin) -->
+    <section id="tab-instructions" class="adm-tab" hidden>
+      <div class="card-form">
+        <p class="muted small">Tone, language, style and topics to avoid. They take effect on the next question, with no code change.</p>
+        <details class="small"><summary>Rules that always apply (cannot be removed)</summary>
+          <ul>
+            <li>Answers come only from AAI's sources, with the quote and the page. No invented figures.</li>
+            <li>Neutral, professional, respectful and fact-based.</li>
+            <li>No profanity or offensive language; no political sides or politically sensitive statements.</li>
+            <li>No accusations against government bodies, organisations or people; only what a source says, attributed to it.</li>
+          </ul></details>
+        <label for="insText">Instructions</label>
+        <textarea id="insText" rows="10" maxlength="4000" placeholder="Example: Use a warm, simple tone for the public. When the air is bad, end with one practical tip."></textarea>
+        <small id="insCount" class="muted"></small>
+        <label for="insQ">Try them on a question before saving</label>
+        <input id="insQ" type="text" maxlength="500" placeholder="Why is the air worse in winter?">
+        <div class="adm-row"><button id="insTry" class="secondary" type="button">Try</button>
+          <button id="insSave" class="primary" type="button">Save</button></div>
+        <p id="insMsg" role="status"></p>
+        <div id="insTryOut" class="adm-try" hidden></div>
+        <h3>Earlier versions</h3>
+        <ul id="insHistory" class="plain admin-docs"></ul>
+      </div>
+    </section>
+
+    <!-- Site settings (Super Admin) -->
+    <section id="tab-site" class="adm-tab" hidden>
+      <div class="card-form">
+        <label class="check"><input id="siteVisitor" type="checkbox"> <span>Let visitors choose an AI model and use their own API key (menu → AI model)</span></label>
+        <h3>Limits</h3>
+        <div class="row3">
+          <div><label for="siteQpm">Questions per minute (per visitor)</label><input id="siteQpm" type="number" min="1" max="120"></div>
+          <div><label for="siteQpd">Questions per day (per visitor)</label><input id="siteQpd" type="number" min="1" max="5000"></div>
+          <div><label for="siteBudget">AI budget per day (USD)</label><input id="siteBudget" type="number" min="0" max="1000" step="0.5"></div>
+        </div>
+        <div class="row3">
+          <div><label for="siteFails">Wrong sign-ins before a 1-minute pause (per address)</label><input id="siteFails" type="number" min="3" max="20"></div>
+        </div>
+        <small class="muted">These limits protect the AI budget and the team's accounts. Changes apply at once, for every visitor.</small>
+        <small id="siteSpent" class="muted"></small>
+        <h3>Notice at the top of the site (leave empty for none)</h3>
+        <label for="noticeEn">English</label><input id="noticeEn" type="text" maxlength="300">
+        <label for="noticeRu">Русский</label><input id="noticeRu" type="text" maxlength="300">
+        <label for="noticeKk">Қазақша</label><input id="noticeKk" type="text" maxlength="300">
+        <h3>Suggested questions on the home page (one per line; empty = the default ones)</h3>
+        <label for="sugEn">English</label><textarea id="sugEn" rows="3"></textarea>
+        <label for="sugRu">Русский</label><textarea id="sugRu" rows="3"></textarea>
+        <label for="sugKk">Қазақша</label><textarea id="sugKk" rows="3"></textarea>
+        <button id="siteSave" class="primary" type="button">Save</button>
+        <p id="siteMsg" role="status"></p>
+      </div>
+    </section>
+
+    <!-- Team accounts and roles (Super Admin) -->
+    <section id="tab-team" class="adm-tab" hidden>
+      <div class="card-form">
+        <p class="muted small"><b>Super Admin</b>: everything, including AI, instructions, site settings and accounts. <b>Admin</b>: research, library, questions without answers, activity. <b>Editor</b>: research and library. <b>Viewer</b>: questions without answers only.</p>
+        <ul id="userList" class="plain admin-docs"></ul>
+        <h3>Add a team member</h3>
+        <div class="row2">
+          <div><label for="nuName">Name</label><input id="nuName" type="text" maxlength="80"></div>
+          <div><label for="nuUser">Username</label><input id="nuUser" type="text" maxlength="60" autocomplete="off"></div>
+        </div>
+        <div class="row2">
+          <div><label for="nuRole">Role</label><select id="nuRole"></select></div>
+          <div><label for="nuPass">Password (at least 10 characters)</label><input id="nuPass" type="password" maxlength="200" autocomplete="new-password"></div>
+        </div>
+        <button id="nuAdd" class="primary" type="button">Add</button>
+        <p id="teamMsg" role="status"></p>
+      </div>
+    </section>
+
+    <!-- Activity log -->
+    <section id="tab-activity" class="adm-tab" hidden>
+      <div class="card-form">
+        <p class="muted small">Who changed what, and when. Keys and passwords are never written here.</p>
+        <ul id="actList" class="plain adm-activity"></ul>
+      </div>
+    </section>
+
+    <div id="panel" class="adm-tab" hidden>
+      <p class="lead" data-i18n="adm_lead"></p>
       <form id="upload" class="card-form">
         <label for="file" data-i18n="adm_file">PDF file</label>
         <input id="file" type="file" accept="application/pdf,.pdf" required>
@@ -82,7 +212,6 @@
         <p id="srcCount" class="muted small"></p>
         <ul id="srcList" class="plain admin-docs"></ul>
       </div>
-      <button id="signout" class="link-btn" type="button" data-i18n="adm_signout">Sign out</button>
     </div>
   </main>
 

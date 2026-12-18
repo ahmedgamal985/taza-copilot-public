@@ -28,3 +28,6 @@ video/story/shots/
 video/story/sheet.py
 video/story/vo-test/
 video/story/live/
+data/settings.json
+data/accounts.json
+data/audit.jsonl

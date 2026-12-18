@@ -6,9 +6,10 @@ import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { loadIndex, search, tokenize } from './lib/search.mjs';
-import { ask, groupGaps, summarizeResearch, SEARCH_OPTS, HEART, HEART_RU } from './lib/copilot.mjs';
+import { ask, groupGaps, summarizeResearch, SEARCH_OPTS, HEART, HEART_RU, withInstructions } from './lib/copilot.mjs';
 import { getStations, getStationDetail, hasAaiKey, warm, airSummary, compareAir, outdoorPlan } from './lib/aai.mjs';
-import { listProviders, listModels, PROVIDERS } from './lib/providers.mjs';
+import { listProviders, listModels, PROVIDERS, defaultProvider, clearModelCache, testModel, envKey } from './lib/providers.mjs';
+import * as cfg from './lib/settings.mjs';
 import { startTelegram } from './lib/telegram.mjs';
 import { partnerBrief, inAlmaty } from './lib/partner.mjs';
 import { hasStt, transcribe } from './lib/stt.mjs';
@@ -27,6 +28,8 @@ mkdirSync(join(here, 'data'), { recursive: true });
 const library = createLibrary(process.env.LIBRARY_FILE || join(here, 'data', 'library.json'));
 const BASE_DOCS = JSON.parse(readFileSync(CHUNKS, 'utf8')).docs;
 const extraCorpus = () => { const u = uploads.corpus(), l = library.corpus(); return { docs: [...u.docs, ...l.docs], chunks: [...u.chunks, ...l.chunks] }; };
+// Settings, accounts and the activity log managed on the admin page (see lib/settings.mjs)
+cfg.initSettings({ settings: join(here, 'data', 'settings.json'), accounts: join(here, 'data', 'accounts.json'), audit: join(here, 'data', 'audit.jsonl') });
 let index = loadIndex(CHUNKS, extraCorpus(), library.hidden());
 const LOG = process.env.LOG_FILE || join(here, 'data', 'log.jsonl');
 mkdirSync(join(here, 'data'), { recursive: true });
@@ -183,9 +186,20 @@ const allowed = (ip, bucket, max) => {
   list.push(now); hits.set(key, list);
   return true;
 };
+let lastGapsRefresh = 0;
+// Wrong sign-ins allowed per address per minute (the Super Admin can set 3–20 on the admin page)
+const maxFails = () => cfg.site().login_failures_per_minute ?? 5;
+// Only the start of an address goes to the activity log (enough to spot an attack, not to identify a person)
+const ipHint = ip => String(ip).includes(':') ? String(ip).split(':').slice(0, 3).join(':') + '::' : String(ip).split('.').slice(0, 2).join('.') + '.x.x';
+// Failed sign-ins: only failures are counted (a whole office signing in from one IP is never blocked)
+const recentHits = key => (hits.get(key) || []).filter(t => Date.now() - t < 60_000);
+const failures = (bucket, who) => recentHits(`${bucket}:${who}`).length;
+const strike = (bucket, who) => { const l = recentHits(`${bucket}:${who}`); l.push(Date.now()); hits.set(`${bucket}:${who}`, l); };
+// A strike is recorded before any waiting (so parallel requests cannot all slip past the limit) and taken back on success
+const unstrike = (bucket, who) => { const l = recentHits(`${bucket}:${who}`); l.pop(); hits.set(`${bucket}:${who}`, l); };
 // Per-IP daily cap on AI answers paid by the server's key (one visitor can't use up the whole budget)
 const daily = new Map();
-function dailyAllowed(ip, max = Number(process.env.DAILY_QUESTIONS_PER_IP || 60)) {
+function dailyAllowed(ip, max = cfg.site().daily_questions_per_ip ?? Number(process.env.DAILY_QUESTIONS_PER_IP || 60)) {
   const day = new Date().toISOString().slice(0, 10), d = daily.get(ip);
   if (!d || d.day !== day) { daily.set(ip, { day, n: 1 }); return true; }
   if (d.n >= max) return false;
@@ -205,7 +219,7 @@ function sameOriginJson(req, type = /^application\/json\b/i) {
 }
 
 // Daily AI budget on the server's own keys (default $5/day). Questions with a user's own key do not count.
-const BUDGET = Number(process.env.DAILY_BUDGET_USD || 5);
+const budget = () => cfg.site().daily_budget_usd ?? Number(process.env.DAILY_BUDGET_USD || 5);
 const today = () => new Date().toISOString().slice(0, 10);
 let spent = { day: today(), usd: 0 };
 if (existsSync(LOG)) {
@@ -213,7 +227,7 @@ if (existsSync(LOG)) {
     try { const r = JSON.parse(line); if (r.at?.startsWith(spent.day) && !r.own_key && typeof r.cost_usd === 'number') spent.usd += r.cost_usd; } catch {}
   }
 }
-const overBudget = () => { if (spent.day !== today()) spent = { day: today(), usd: 0 }; return spent.usd >= BUDGET; };
+const overBudget = () => { if (spent.day !== today()) spent = { day: today(), usd: 0 }; return spent.usd >= budget(); };
 
 const isProvider = id => typeof id === 'string' && Object.hasOwn(PROVIDERS, id);
 
@@ -298,7 +312,7 @@ const UNKNOWN_PRICE_USD = 0.02;  // charged to the budget when a provider's pric
 // One path for every channel (web, voice, Telegram): cache, budget, AI, and the accuracy log
 async function answerQuestion(question, { provider, model, userKey, channel = 'web', onEvent, mode = 'answer' } = {}) {
   question = question.trim().slice(0, 500);
-  const prov = provider || 'anthropic';
+  const prov = provider || defaultProvider();
   if (prov === 'anthropic' && !userKey && (!model || model === 'auto') && mode === 'answer' && ALL_SUGGESTED.some(q => normQ(q) === normQ(question))) model = SUGGESTED_MODEL;
   const t0 = Date.now();
   let result;
@@ -340,11 +354,12 @@ function providerError(err, userKey) {
   const msg = String(err?.message || '');
   if (status === 401 || status === 403 || /rejected the API key|invalid x-api-key|authentication|permission/i.test(msg)) {
     return userKey ? 'Your API key was rejected. Check the key in the menu (AI model).'
-      : "The site's AI key is not working right now. Add your own API key in the menu (AI model), or try again later.";
+      : cfg.site().visitor_models ? "The site's AI key is not working right now. Add your own API key in the menu (AI model), or try again later."
+        : "The site's AI key is not working right now. Please try again later.";
   }
   if (status === 402 || /returned 402|credit balance|insufficient_quota|billing|exceeded your current quota/i.test(msg)) {
     return userKey ? 'Your AI account has no credit left. Add credit, or use another key.'
-      : "The site's AI account has no credit left. Add your own API key in the menu (AI model), or try again later.";
+      : "The site's AI account has no credit left. Please try again later.";
   }
   if (status === 404 || /returned 404|not_found_error|model.{0,40}(not found|does not exist)/i.test(msg)) {
     return 'This AI model is not available for this key. Choose another model in the menu (AI model).';
@@ -353,12 +368,25 @@ function providerError(err, userKey) {
   if (status === 529 || /overloaded/i.test(msg)) return 'The AI provider is overloaded. Please try again in a minute.';
   return 'The AI provider failed. Please try again in a moment.';
 }
+// The same problems, worded for the Super Admin checking a key on the admin page
+function adminProviderError(err) {
+  const status = err?.status ?? err?.cause?.status;
+  const msg = String(err?.message || '');
+  if (status === 401 || status === 403 || /rejected the API key|rejected|invalid x-api-key|authentication|permission/i.test(msg)) return 'The provider rejected this API key. Check that it was copied in full and is still active.';
+  if (status === 402 || /returned 402|credit balance|insufficient_quota|billing|exceeded your current quota/i.test(msg)) return 'This AI account has no credit left. Add credit with the provider, or use another key.';
+  if (status === 404 || /returned 404|not_found_error|model.{0,40}(not found|does not exist)/i.test(msg)) return 'This model is not available for this key. Choose another model.';
+  if (status === 429) return 'The provider is limiting requests for this key right now. Try again in a minute.';
+  if (status === 529 || /overloaded/i.test(msg)) return 'The provider is overloaded right now. Try again in a minute.';
+  if (/timeout|timed out|aborted|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(msg)) return 'Could not reach the provider. Try again in a minute.';
+  const code = status || (msg.match(/returned (\d{3})/) || [])[1];
+  return `The provider answered with an error${code ? ` (${code})` : ''}. Check the model, or try another one.`;
+}
 const validKey = k => (typeof k === 'string' && /^[\x21-\x7e]{10,300}$/.test(k.trim()) ? k.trim() : undefined);
 // On the server's own keys only the cost-controlled choice is allowed: "auto" (Haiku, Sonnet when needed) or Haiku.
 // Any other model needs the user's own key.
 function allowedModel(provider, model, userKey) {
   if (userKey || !model) return true;
-  if (provider === 'anthropic') return ['auto', 'claude-haiku-5-5'].includes(model);
+  if (provider === 'anthropic') return ['auto', 'claude-haiku-5-5', PROVIDERS.anthropic.model()].includes(model);
   return model === PROVIDERS[provider].model(); // other server-key providers: only their configured default
 }
 
@@ -445,8 +473,13 @@ function computeStats() {
 // ---------- Admin helpers ----------
 // Constant-time token check (hashing first makes both sides the same length)
 const sha = s => createHash('sha256').update(String(s)).digest();
-const isAdmin = req => Boolean(process.env.ADMIN_TOKEN) && typeof req.headers['x-admin-token'] === 'string'
-  && timingSafeEqual(sha(req.headers['x-admin-token']), sha(process.env.ADMIN_TOKEN));
+const isOwnerToken = t => Boolean((process.env.ADMIN_TOKEN || '').trim()) && typeof t === 'string'
+  && timingSafeEqual(sha(t.trim()), sha(process.env.ADMIN_TOKEN.trim()));
+// Who is calling the admin API: the owner's ADMIN_TOKEN (a Super Admin), or a signed-in team member
+const adminUser = req => {
+  const t = req.headers['x-admin-token'];
+  return isOwnerToken(t) ? cfg.OWNER : cfg.sessionUser(t);
+};
 // Rebuild the search index with the uploaded research, and forget cached answers so new research is used
 function reindex() {
   index = loadIndex(CHUNKS, extraCorpus(), library.hidden());
@@ -565,10 +598,21 @@ const server = createServer(async (req, res) => {
       const providers = await listProviders();
       return send(req, res, 200, { ai: providers.some(p => p.ready), live_data: hasAaiKey(), docs: index.docs.length, pages: index.N, telegram: botUsername });
     }
-    if (url.pathname === '/api/providers') return send(req, res, 200, await listProviders());
-    if (url.pathname === '/api/suggested') return send(req, res, 200, (Object.hasOwn(SUGGESTED_BY_LANG, url.searchParams.get('lang') || '') ? SUGGESTED_BY_LANG[url.searchParams.get('lang')] : SUGGESTED));
+    // What the site shows that the Super Admin can change (no secrets here)
+    if (url.pathname === '/api/config') {
+      const s = cfg.site();
+      return send(req, res, 200, { visitor_models: s.visitor_models, notice: s.notice });
+    }
+    if (url.pathname === '/api/providers') return send(req, res, 200, cfg.site().visitor_models ? await listProviders() : []);
+    if (url.pathname === '/api/suggested') {
+      const l = url.searchParams.get('lang') || '';
+      const custom = cfg.site().suggested;
+      if (custom && Object.hasOwn(custom, l) && custom[l].length) return send(req, res, 200, custom[l]);
+      return send(req, res, 200, (Object.hasOwn(SUGGESTED_BY_LANG, l) ? SUGGESTED_BY_LANG[l] : SUGGESTED));
+    }
     if (url.pathname === '/api/models' && req.method === 'POST') {
       if (!allowed(ip, 'models', 20)) return send(req, res, 429, { error: 'Too many requests, wait a minute.' });
+      if (!cfg.site().visitor_models) return send(req, res, 403, { error: 'Choosing a model is turned off on this site.' });
       const { provider: id, api_key } = await readJson(req);
       if (!isProvider(id)) return send(req, res, 400, { error: 'Unknown provider' });
       const userKey = PROVIDERS[id].local ? undefined : validKey(api_key);
@@ -577,8 +621,11 @@ const server = createServer(async (req, res) => {
       catch (err) { return send(req, res, 200, { models: [], error: /rejected/.test(err.message) ? 'This API key was rejected.' : 'Could not load the model list.' }); }
     }
     if (url.pathname === '/api/ask' && req.method === 'POST') {
-      if (!allowed(ip, 'ask', 12)) return send(req, res, 429, { error: 'Too many questions, wait a minute.' });
-      const { question, provider, model, api_key, stream, mode: askMode } = await readJson(req);
+      if (!allowed(ip, 'ask', cfg.site().questions_per_minute ?? 12)) return send(req, res, 429, { error: 'Too many questions, wait a minute.' });
+      const body = await readJson(req);
+      const { question, stream, mode: askMode } = body;
+      // When the Super Admin turns off the model menu, visitors always use the site's own provider, model and key
+      const { provider, model, api_key } = cfg.site().visitor_models ? body : {};
       if (askMode !== undefined && !['answer', 'factcheck'].includes(askMode)) return send(req, res, 400, { error: 'Invalid mode' });
       const mode = askMode || 'answer';
       if (typeof question !== 'string' || question.trim().length < 3 || question.length > 500) {
@@ -586,7 +633,7 @@ const server = createServer(async (req, res) => {
       }
       if (provider !== undefined && !isProvider(provider)) return send(req, res, 400, { error: 'Unknown provider' });
       if (model !== undefined && (typeof model !== 'string' || !/^[\w.:/@-]{1,120}$/.test(model))) return send(req, res, 400, { error: 'Invalid model name' });
-      const prov = provider || 'anthropic';
+      const prov = provider || defaultProvider();
       const userKey = PROVIDERS[prov].local ? undefined : validKey(api_key); // a user key is never sent to Ollama
       if (!allowedModel(prov, model, userKey)) return send(req, res, 400, { error: 'This model needs your own API key (menu → AI model).' });
       if (!userKey && !cached(question.trim(), prov, model, mode) && !dailyAllowed(ip)) return send(req, res, 429, { error: 'You have reached today\x27s limit of questions on the demo. Add your own API key in the menu (AI model), or come back tomorrow.' });
@@ -624,7 +671,10 @@ data: ${JSON.stringify(data)}
       if (!allowed(ip, 'stats', 30)) return send(req, res, 429, { error: 'Too many requests, wait a minute.' });
       // The raw text of unanswered questions is private: only the AAI team (ADMIN_TOKEN) sees it; everyone else sees the count
       const data = stats();
-      const admin = isAdmin(req);
+      const sent = req.headers['x-admin-token'];
+      const viewer = sent && failures('adminfail', ip) < maxFails() ? adminUser(req) : null;
+      if (sent && !viewer) strike('adminfail', ip);
+      const admin = cfg.can(viewer, 'gaps') && !viewer.must_change;
       return send(req, res, 200, admin || !data.unanswered ? data : { ...data, unanswered: undefined, unanswered_count: data.unanswered.length });
     }
     // ---------- Share, policy brief, feedback ----------
@@ -824,22 +874,185 @@ data: ${JSON.stringify(data)}
       statsCache = null;
       return send(req, res, 200, { ok: true });
     }
-    // ---------- Admin: the AAI team adds its own research (ADMIN_TOKEN) ----------
+    // ---------- Admin: the AAI team's accounts, research, settings and activity ----------
     if (url.pathname.startsWith('/api/admin/')) {
-      if (!process.env.ADMIN_TOKEN) return send(req, res, 403, { error: 'The admin area is turned off. Set ADMIN_TOKEN on the server.' });
-      if (!allowed(ip, 'admin', 30)) return send(req, res, 429, { error: 'Too many requests, wait a minute.' });
-      if (!isAdmin(req)) {
-        if (!allowed(ip, 'adminfail', 5)) return send(req, res, 429, { error: 'Too many wrong tokens, wait a minute.' });
-        return send(req, res, 401, { error: 'Wrong admin token.' });
+      if (!process.env.ADMIN_TOKEN && !cfg.listUsers().length) return send(req, res, 403, { error: 'The admin area is turned off. Set ADMIN_TOKEN on the server.' });
+      if (!allowed(ip, 'admin', 60)) return send(req, res, 429, { error: 'Too many requests, wait a minute.' });
+      // Sign in with a username and password (team members), or with the owner's admin token
+      const tooMany = () => send(req, res, 429, { error: 'Too many failed attempts. Wait a minute and try again.' });
+      if (url.pathname === '/api/admin/login' && req.method === 'POST') {
+        const ipFails = failures('adminfail', ip);
+        if (ipFails >= maxFails()) return tooMany();
+        strike('adminfail', ip);
+        const { username, password, token } = await readJson(req);
+        if (typeof token === 'string' && token) {
+          if (!isOwnerToken(token)) { cfg.audit({ username: 'someone' }, 'login_failed', { user: 'owner token', ip_hint: ipHint(ip) }); return send(req, res, 401, { error: 'Wrong admin token.' }); }
+          unstrike('adminfail', ip);
+          return send(req, res, 200, { token: cfg.ownerSession(), user: cfg.OWNER });
+        }
+        // Per account as well (many addresses guessing one password), but an address with no failed attempts
+        // always gets through, so nobody can lock a team member out of their own account
+        const acct = String(username || '').trim().toLowerCase().slice(0, 60);
+        if (ipFails > 0 && failures('adminfail-user', acct) >= 30) return tooMany();
+        let r;
+        try { r = await cfg.login(username, password); }
+        catch (err) { if (err instanceof cfg.BusyError) return tooMany(); throw err; }
+        if (!r) {
+          strike('adminfail-user', acct);
+          cfg.audit({ username: 'someone' }, 'login_failed', { user: acct || '(empty)', ip_hint: ipHint(ip) });
+          return send(req, res, 401, { error: 'Wrong username or password.' });
+        }
+        unstrike('adminfail', ip);
+        return send(req, res, 200, r);
+      }
+      const user = adminUser(req);
+      if (!user) {
+        if (failures('adminfail', ip) >= maxFails()) return tooMany();
+        strike('adminfail', ip);
+        return send(req, res, 401, { error: 'Please sign in again.' });
+      }
+      const need = perm => {
+        if (cfg.can(user, perm)) return true;
+        send(req, res, 403, { error: 'Your role cannot do this. Ask a Super Admin.' });
+        return false;
+      };
+      const json = async () => { const b = await readJson(req, 20_000); return b && typeof b === 'object' ? b : {}; };
+      const fail = err => send(req, res, 400, { error: err.message });
+      if (url.pathname === '/api/admin/me' && req.method === 'GET') return send(req, res, 200, { user, perms: cfg.permsOf(user) });
+      if (url.pathname === '/api/admin/password' && req.method === 'POST') {
+        if (failures('adminfail', ip) >= maxFails()) return tooMany();
+        strike('adminfail', ip);
+        const b = await json();
+        try { await cfg.changeOwnPassword(user, req.headers['x-admin-token'], b.current, b.next); unstrike('adminfail', ip); return send(req, res, 200, { ok: true }); }
+        catch (err) {
+          if (err instanceof cfg.BusyError) { unstrike('adminfail', ip); return tooMany(); }
+          if (!/current password/.test(err.message)) unstrike('adminfail', ip);
+          return fail(err);
+        }
+      }
+      // A new account (or a password set by someone else) must choose its own password before anything else
+      if (user.must_change && url.pathname !== '/api/admin/logout') return send(req, res, 403, { error: 'Choose a new password first.', must_change: true });
+      if (url.pathname === '/api/admin/logout' && req.method === 'POST') {
+        cfg.logout(req.headers['x-admin-token']);
+        return send(req, res, 200, { ok: true });
+      }
+      // ----- Settings (Super Admin): AI provider, model and key -----
+      if (url.pathname === '/api/admin/settings' && req.method === 'GET') {
+        if (!need('settings')) return;
+        return send(req, res, 200, { ai: cfg.aiView(), instructions: cfg.instructionsView(), site: cfg.site(), limits: cfg.LIMITS,
+          providers: cfg.AI_PROVIDERS.map(id => ({ id, label: PROVIDERS[id].label, env_key: Boolean(envKey(id)) })),
+          defaults: { login_failures_per_minute: 5, questions_per_minute: 12, daily_questions_per_ip: Number(process.env.DAILY_QUESTIONS_PER_IP || 60), daily_budget_usd: Number(process.env.DAILY_BUDGET_USD || 5) },
+          spent_today_usd: +spent.usd.toFixed(3) });
+      }
+      if (url.pathname === '/api/admin/settings/ai' && req.method === 'POST') {
+        if (!need('settings')) return;
+        const b = await json();
+        const cur = cfg.aiChoice();
+        const provider = b.provider ?? cur.provider ?? 'anthropic';
+        if (!cfg.AI_PROVIDERS.includes(provider)) return send(req, res, 400, { error: 'Unknown provider.' });
+        try {
+          if (b.clear_key === true) {
+            // Removing the only key of the provider the site uses would stop every answer
+            if (provider === defaultProvider() && !envKey(provider)) return send(req, res, 400, { error: 'The site is using this key right now. Switch to another provider first, or paste a new key instead.' });
+            const ai = cfg.setAi(user, { clear_key: true, target: provider });
+            clearModelCache(); answers.clear();
+            return send(req, res, 200, { ai });
+          }
+          const model = typeof b.model === 'string' && b.model ? b.model : (provider === cur.provider && cur.model) || PROVIDERS[provider].model();
+          if (!model) return send(req, res, 400, { error: 'Choose a model first.' });
+          if (!/^[\w.:/@-]{1,120}$/.test(model)) return send(req, res, 400, { error: 'Invalid model name.' });
+          if (b.key !== undefined && b.key !== null && b.key !== '' && !validKey(b.key)) return send(req, res, 400, { error: 'This does not look like an API key.' });
+          const useKey = validKey(b.key) || PROVIDERS[provider].key();
+          if (!useKey) return send(req, res, 400, { error: 'Add an API key for this provider first.' });
+          // A real call with this key and model before anything is saved
+          try { await testModel(provider, model, useKey); }
+          catch (err) { return send(req, res, 400, { error: `Not saved. ${adminProviderError(err)}` }); }
+          const ai = cfg.setAi(user, { provider, model, key: validKey(b.key) });
+          clearModelCache(); answers.clear();
+          prewarm();
+          return send(req, res, 200, { ai, tested: true });
+        } catch (err) { return fail(err); }
+      }
+      // Lists the models a key can use: the key typed on the page (not saved), or the saved one
+      if (url.pathname === '/api/admin/settings/models' && req.method === 'POST') {
+        if (!need('settings')) return;
+        const b = await json();
+        if (!cfg.AI_PROVIDERS.includes(b.provider)) return send(req, res, 400, { error: 'Unknown provider.' });
+        const typed = validKey(b.key);
+        if (!typed && !PROVIDERS[b.provider].key()) return send(req, res, 200, { ok: false, models: [], error: 'No API key yet for this provider.' });
+        try { return send(req, res, 200, { ok: true, models: await listModels(b.provider, typed) }); }
+        catch (err) { return send(req, res, 200, { ok: false, models: [], error: adminProviderError(err) }); }
+      }
+      // ----- Settings (Super Admin): the assistant's instructions -----
+      if (url.pathname === '/api/admin/settings/instructions' && req.method === 'POST') {
+        if (!need('settings')) return;
+        try { const view = cfg.setInstructions(user, (await json()).text); answers.clear(); return send(req, res, 200, view); }
+        catch (err) { return fail(err); }
+      }
+      if (url.pathname === '/api/admin/settings/instructions/restore' && req.method === 'POST') {
+        if (!need('settings')) return;
+        try { const view = cfg.restoreInstructions(user, Number((await json()).version)); answers.clear(); return send(req, res, 200, view); }
+        catch (err) { return fail(err); }
+      }
+      // Try instructions on one question before saving them (not cached, not saved)
+      if (url.pathname === '/api/admin/settings/instructions/try' && req.method === 'POST') {
+        if (!need('settings')) return;
+        if (!allowed(ip, 'trydraft', 6)) return send(req, res, 429, { error: 'Too many tries, wait a minute.' });
+        const b = await json();
+        let text;
+        try { text = cfg.checkInstructions(b.text ?? ''); } catch (err) { return fail(err); }
+        if (typeof b.question !== 'string' || b.question.trim().length < 3 || b.question.length > 500) return send(req, res, 400, { error: 'Ask a question between 3 and 500 characters.' });
+        if (overBudget()) return send(req, res, 503, { error: "Today's AI budget is used up." });
+        try {
+          const r = await withInstructions(text, () => ask(index, b.question.trim(), { provider: defaultProvider() }));
+          spent.usd += typeof r.cost_usd === 'number' ? r.cost_usd : UNKNOWN_PRICE_USD;
+          return send(req, res, 200, { answer: r.text, sources: (r.sources || []).length, model: r.model, found: r.found });
+        } catch (err) { return send(req, res, 502, { error: adminProviderError(err) }); }
+      }
+      // ----- Settings (Super Admin): what the site shows and its limits -----
+      if (url.pathname === '/api/admin/settings/site' && req.method === 'POST') {
+        if (!need('settings')) return;
+        try { return send(req, res, 200, { site: cfg.setSite(user, await json()) }); }
+        catch (err) { return fail(err); }
+      }
+      // ----- Team accounts and roles (Super Admin) -----
+      if (url.pathname === '/api/admin/users' && req.method === 'GET') {
+        if (!need('users')) return;
+        return send(req, res, 200, { users: cfg.listUsers(), roles: cfg.ROLES });
+      }
+      if (url.pathname === '/api/admin/users/create' && req.method === 'POST') {
+        if (!need('users')) return;
+        try { return send(req, res, 200, { user: cfg.createUser(user, await json()) }); } catch (err) { return fail(err); }
+      }
+      if (url.pathname === '/api/admin/users/update' && req.method === 'POST') {
+        if (!need('users')) return;
+        try { return send(req, res, 200, { user: cfg.updateUser(user, await json()) }); } catch (err) { return fail(err); }
+      }
+      if (url.pathname === '/api/admin/users/delete' && req.method === 'POST') {
+        if (!need('users')) return;
+        try { cfg.deleteUser(user, (await json()).id); return send(req, res, 200, { ok: true }); } catch (err) { return fail(err); }
+      }
+      // ----- Activity log: who changed what, and when -----
+      if (url.pathname === '/api/admin/activity' && req.method === 'GET') {
+        if (!need('activity')) return;
+        return send(req, res, 200, { activity: cfg.activity(300) });
       }
       if (url.pathname === '/api/admin/gaps' && req.method === 'GET') {
-        try { return send(req, res, 200, await researchGaps(url.searchParams.get('refresh') === '1')); }
+        if (!need('gaps')) return;
+        let refresh = url.searchParams.get('refresh') === '1';
+        if (refresh && !cfg.can(user, 'settings')) {
+          if (Date.now() - lastGapsRefresh < 600_000) refresh = false;
+          else lastGapsRefresh = Date.now();
+        }
+        try { return send(req, res, 200, await researchGaps(refresh)); }
         catch (err) { return send(req, res, err instanceof BudgetError ? 503 : 502, { error: err instanceof BudgetError ? 'Today\x27s AI budget is used up.' : 'Could not group the questions right now.' }); }
       }
       if (url.pathname === '/api/admin/uploads' && req.method === 'GET') {
+        if (!need('research')) return;
         return send(req, res, 200, uploads.list().map(u => ({ ...u, chunks: index.items.filter(i => i.chunk.doc === u.id).length })));
       }
       if (url.pathname === '/api/admin/upload' && req.method === 'POST') {
+        if (!need('research')) return;
         const meta = uploadMeta(req);
         if (meta.error) return send(req, res, 400, { error: meta.error });
         const buf = await readBody(req, MAX_PDF_BYTES);
@@ -847,6 +1060,7 @@ data: ${JSON.stringify(data)}
         const entry = await uploads.add(buf, meta);
         reindex();
         console.log(`Research added: ${entry.id} "${entry.title}" (${entry.pages} pages, ${entry.chunks} sections)`);
+        cfg.audit(user, 'research_added', { id: entry.id, title: entry.title });
         // A 5-point summary in three languages, and (if asked) a message to the bot's "new research" subscribers
         let summary = null, notified = 0;
         try {
@@ -865,29 +1079,37 @@ data: ${JSON.stringify(data)}
       }
       // The research library: automatic updates from air.org.kz, and hiding or showing any source
       if (url.pathname === '/api/admin/library' && req.method === 'GET') {
+        if (!need('library')) return;
         return send(req, res, 200, { auto: library.state(), sources: allSources() });
       }
       if (url.pathname === '/api/admin/library/check' && req.method === 'POST') {
+        if (!need('library')) return;
         try { return send(req, res, 200, await libraryCheck()); }
         catch (err) { return send(req, res, 502, { error: 'Could not reach air.org.kz right now.' }); }
       }
       if (url.pathname === '/api/admin/library/auto' && req.method === 'POST') {
+        if (!need('library')) return;
         const { enabled } = await readJson(req);
         if (typeof enabled !== 'boolean') return send(req, res, 400, { error: 'Send enabled: true or false.' });
         library.setAuto(enabled);
+        cfg.audit(user, 'library_auto', { enabled });
         return send(req, res, 200, { auto: library.state() });
       }
       if (url.pathname === '/api/admin/library/hide' && req.method === 'POST') {
+        if (!need('library')) return;
         const { key, hidden } = await readJson(req);
         if (typeof key !== 'string' || typeof hidden !== 'boolean' || !allSources().some(s => s.key === key)) return send(req, res, 400, { error: 'Unknown source.' });
         library.setHidden(key, hidden);
+        cfg.audit(user, hidden ? 'source_hidden' : 'source_shown', { key });
         reindex();
         return send(req, res, 200, { key, hidden, sources: index.docs.length });
       }
       if (url.pathname === '/api/admin/delete' && req.method === 'POST') {
+        if (!need('research')) return;
         const { id } = await readJson(req);
         if (!isUploadId(id) || !uploads.remove(id)) return send(req, res, 404, { error: 'Unknown document.' });
         reindex();
+        cfg.audit(user, 'research_removed', { id });
         return send(req, res, 200, { removed: id });
       }
       return send(req, res, 404, { error: 'Not found' });
@@ -945,7 +1167,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 server.listen(PORT, HOST, async () => {
   const providers = await listProviders();
   const ready = providers.filter(p => p.ready).map(p => p.id);
-  console.log(`Taza Copilot on http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT} | AI providers: ${ready.join(', ') || 'none (demo mode)'} | live data: ${hasAaiKey() ? 'on' : 'off'} | ${index.docs.length} sources, ${index.N} sections | AI budget $${BUDGET}/day ($${spent.usd.toFixed(3)} used today)`);
+  console.log(`Taza Copilot on http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT} | AI providers: ${ready.join(', ') || 'none (demo mode)'} | live data: ${hasAaiKey() ? 'on' : 'off'} | ${index.docs.length} sources, ${index.N} sections | AI budget $${budget()}/day ($${spent.usd.toFixed(3)} used today)`);
   // Keep AAI data warm in the background so no question waits for the API
   await warm().catch(() => {});
   setInterval(() => warm().catch(() => {}), 4 * 60_000).unref();
@@ -961,14 +1183,22 @@ server.listen(PORT, HOST, async () => {
       gapsFn: () => researchGaps(), teamChats: String(process.env.TELEGRAM_ADMIN_CHATS || '').split(',').map(s => s.trim()).filter(Boolean),
     });
   }
-  // Pre-answer the suggested questions with the default provider, one after another
-  const def = providers.find(p => p.id === 'anthropic' && p.ready);
-  if (def && process.env.PREWARM !== 'off') {
+  prewarm();
+});
+
+// Pre-answer the suggested questions (on Anthropic's fast model), one after another, so they open instantly.
+// Runs at start and again after the Super Admin changes the AI settings (which empties the answer cache).
+let prewarming = false;
+async function prewarm() {
+  if (prewarming || process.env.PREWARM === 'off' || defaultProvider() !== 'anthropic' || !PROVIDERS.anthropic.key()) return;
+  prewarming = true;
+  try {
     for (const q of ALL_SUGGESTED) {
+      if (overBudget()) break;
       if (cached(q, 'anthropic', SUGGESTED_MODEL)) continue;
       try { const r = await ask(index, q, { provider: 'anthropic', model: SUGGESTED_MODEL }); remember(q, 'anthropic', SUGGESTED_MODEL, r); if (typeof r.cost_usd === 'number') spent.usd += r.cost_usd; }
-      catch (err) { console.warn('Pre-answer failed:', err.message); }
+      catch (err) { console.warn('Pre-answer failed:', err.message); if (err?.status === 401) break; }
     }
     console.log('Suggested questions ready');
-  }
-});
+  } finally { prewarming = false; }
+}
