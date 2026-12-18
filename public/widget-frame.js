@@ -305,7 +305,7 @@ async function showSchools() {
 $('#twSchools').addEventListener('click', e => { const id = e.target.closest('[data-sid]')?.dataset.sid; if (id) showStation(id); });
 
 // Pages that only exist in the full platform: a link in the chat (a new tab can only open on the visitor's tap)
-const PLATFORM_PAGES = { dashboard: 'm_dash', sources: 'm_sources', history: 'm_history', about: 'm_about' };
+const PLATFORM_PAGES = { sources: 'm_sources', history: 'm_history', about: 'm_about' }; // the dashboard is team-only
 function linkToPlatform(page) {
   log.push({ role: 'link', text: t('tw_open_page', { page: t(PLATFORM_PAGES[page]) }), href: `/?view=${page}&lang=${I18N.lang}` });
   save(); showView('chat');

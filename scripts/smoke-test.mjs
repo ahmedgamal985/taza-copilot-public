@@ -8,7 +8,7 @@ const BASE = process.argv[2] || 'http://localhost:8787';
 const results = [];
 // Behind a CDN (https), caching headers and HEAD handling belong to the CDN: those two checks are skipped
 const CDN = BASE.startsWith('https:');
-const skip = name => console.log(`⏭  ${name} — skipped behind the CDN`);
+const skip = (name, why = 'behind the CDN') => console.log(`⏭  ${name} — skipped ${why}`);
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? '✅' : '❌'} ${name}${detail ? ` — ${detail}` : ''}`); };
 
 // Raw request (lets us send paths fetch() would normalise, like "//" or "/%2e%2e/")
@@ -25,6 +25,18 @@ function raw(path, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 const json = (path, body, headers = {}) => raw(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+// The accuracy dashboard is for the AAI team: with ADMIN_TOKEN set, the test signs in once and checks it as the team sees it
+let teamHeaders = null;
+async function team() {
+  if (teamHeaders !== null) return teamHeaders;
+  teamHeaders = false;
+  if (process.env.ADMIN_TOKEN) {
+    const r = await json('/api/admin/login', { token: process.env.ADMIN_TOKEN }, { Origin: new URL(BASE).origin });
+    const tok = (() => { try { return JSON.parse(r.body).token; } catch { return null; } })();
+    if (tok) teamHeaders = { 'x-admin-token': tok };
+  }
+  return teamHeaders;
+}
 const timed = async fn => { const t = performance.now(); const r = await fn(); return [r, Math.round(performance.now() - t)]; };
 
 // ---------- Pages and speed ----------
@@ -70,8 +82,13 @@ for (const f of ['/app.js', '/i18n.js', '/voice.js', '/style.css', '/vendor/leaf
   check('sensor details (24h chart data)', st.series?.length > 5 && st.min != null, `${st.name}: ${st.pm25} µg/m³, ${st.series?.length} hours${waited}`);
   const src = JSON.parse((await raw('/api/sources')).body);
   check('sources list', src.length >= 90, `${src.length} sources`);
-  const stats = JSON.parse((await raw('/api/stats')).body);
-  check('accuracy dashboard', typeof stats.questions === 'number', `${stats.questions} questions, median ${stats.median_seconds} s`);
+  const pubStats = JSON.parse((await raw('/api/stats')).body);
+  check('dashboard numbers are team-only (visitors get the hours saved)', pubStats.questions === undefined && 'time_saved' in pubStats, JSON.stringify(pubStats));
+  const T = await team();
+  if (T) {
+    const stats = JSON.parse((await raw('/api/stats', { headers: T })).body);
+    check('accuracy dashboard (team)', typeof stats.questions === 'number', `${stats.questions} questions, median ${stats.median_seconds} s`);
+  } else skip('accuracy dashboard (team)', 'without ADMIN_TOKEN');
   const prov = JSON.parse((await raw('/api/providers')).body);
   check('providers list has no secrets', !JSON.stringify(prov).match(/sk-|key":"[A-Za-z0-9]{20}/), prov.map(p => `${p.id}:${p.ready ? 'ready' : 'off'}`).join(' '));
   const Q = 'How many cigarettes did an Almaty resident "smoke" in 2025?';
@@ -99,12 +116,15 @@ for (const f of ['/app.js', '/i18n.js', '/voice.js', '/style.css', '/vendor/leaf
   check('cross-site POST from another website blocked', xsite.status === 403, `status ${xsite.status}`);
   const xorigin = await json('/api/ask', { question: 'test question here' }, { Origin: 'https://evil.example' });
   check('JSON POST with foreign Origin blocked', xorigin.status === 403, `status ${xorigin.status}`);
+  // With the visitor model menu off (the default), a visitor's provider and model are ignored; with it on, bad ones are refused
+  const menuOn = JSON.parse((await raw('/api/config')).body).visitor_models === true;
   const opus = await json('/api/ask', { question: 'What is PM2.5?', model: 'claude-opus-5-5' });
-  check('expensive model refused on the server key', opus.status === 400, JSON.parse(opus.body).error);
+  if (menuOn) check('expensive model refused on the server key', opus.status === 400, JSON.parse(opus.body).error);
+  else check('visitor model choice ignored while the menu is off (never Opus)', opus.status !== 500 && (() => { try { return JSON.parse(opus.body).model !== 'claude-opus-5-5'; } catch { return false; } })(), `status ${opus.status}`);
   const proto = await json('/api/ask', { question: 'What is PM2.5?', provider: '__proto__' });
-  check('provider "__proto__" refused', proto.status === 400);
+  check(menuOn ? 'provider "__proto__" refused' : 'provider "__proto__" ignored, no crash', menuOn ? proto.status === 400 : proto.status !== 500, `status ${proto.status}`);
   const ctor = await json('/api/models', { provider: 'constructor' });
-  check('provider "constructor" refused', ctor.status === 400);
+  check(menuOn ? 'provider "constructor" refused' : 'model list closed while the menu is off', ctor.status === (menuOn ? 400 : 403), `status ${ctor.status}`);
   const badjson = await raw('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{oops' });
   check('invalid JSON → 400, no crash', badjson.status === 400, `status ${badjson.status}`);
   const big = await raw('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: 'x'.repeat(20_000) }) });
@@ -134,8 +154,11 @@ for (const f of ['/app.js', '/i18n.js', '/voice.js', '/style.css', '/vendor/leaf
   }
   // Print works on phones too: both print buttons go through print.js (waits for afterprint, explains when it can't print)
   check('print helper loaded on home and brief', /print\.js/.test((await raw('/')).body) && /print\.js/.test((await raw('/brief.html')).body));
-  const ev = JSON.parse((await raw('/api/eval')).body);
-  check('accuracy test results published, 100%', ev.available && ev.total >= 44 && ev.passed === ev.total, `${ev.passed}/${ev.total} (${ev.accuracy_pct}%) on ${ev.model}`);
+  check('accuracy test results are team-only', JSON.parse((await raw('/api/eval')).body).available === false);
+  if (await team()) {
+    const ev = JSON.parse((await raw('/api/eval', { headers: await team() })).body);
+    check('accuracy test results for the team, 100%', ev.available && ev.total >= 44 && ev.passed === ev.total, `${ev.passed}/${ev.total} (${ev.accuracy_pct}%) on ${ev.model}`);
+  } else skip('accuracy test results (team)', 'without ADMIN_TOKEN');
   const airS = JSON.parse((await raw('/api/air')).body);
   check('live summary for brief and widget', airS.available && airS.city?.pm25 > 0 && airS.districts.length > 0, `${airS.city?.pm25} µg/m³, ${airS.districts.length} districts, ${airS.days?.length} days`);
   const sch = JSON.parse((await raw('/api/schools')).body);
@@ -156,8 +179,10 @@ for (const f of ['/app.js', '/i18n.js', '/voice.js', '/style.css', '/vendor/leaf
   check('feedback undo', (await json('/api/feedback', { id: a1.id, vote: null })).status === 200);
   check('feedback with a bad vote → 400', (await json('/api/feedback', { id: a1.id, vote: 'love' })).status === 400);
   check('feedback on a made-up answer → 404', (await json('/api/feedback', { id: 'BBBBBBBBBBBB', vote: 'up' })).status === 404);
-  const stats2 = JSON.parse((await raw('/api/stats')).body);
-  check('dashboard has feedback numbers', typeof stats2.feedback?.up === 'number');
+  if (await team()) {
+    const stats2 = JSON.parse((await raw('/api/stats', { headers: await team() })).body);
+    check('dashboard has feedback numbers', typeof stats2.feedback?.up === 'number');
+  } else skip('dashboard feedback numbers (team)', 'without ADMIN_TOKEN');
   const wg = await raw('/widget.html');
   check('widget can be embedded by other https sites', !wg.headers['x-frame-options'] && /frame-ancestors 'self' https:/.test(wg.headers['content-security-policy'] || ''));
   const home = await raw('/');
@@ -171,8 +196,11 @@ for (const f of ['/app.js', '/i18n.js', '/voice.js', '/style.css', '/vendor/leaf
     check(`blocked: ${p}`, (await raw(p)).status === 404);
   }
   // ---- Time saved, claim check, research gaps, tour ----
-  const st3 = JSON.parse((await raw('/api/stats')).body);
-  check('time saved (the track’s metric) on the dashboard', st3.time_saved?.hours >= 0 && st3.time_saved?.manual_minutes > 0, `${st3.time_saved?.hours} h from ${st3.time_saved?.sourced_answers} sourced answers`);
+  if (await team()) {
+    const st3 = JSON.parse((await raw('/api/stats', { headers: await team() })).body);
+    check('time saved (the track’s metric) on the dashboard', st3.time_saved?.hours >= 0 && st3.time_saved?.manual_minutes > 0, `${st3.time_saved?.hours} h from ${st3.time_saved?.sourced_answers} sourced answers`);
+  } else skip('time saved details (team)', 'without ADMIN_TOKEN');
+  check('home page still shows the hours saved', typeof JSON.parse((await raw('/api/stats')).body).time_saved?.hours === 'number');
   check('unknown answer mode refused', (await json('/api/ask', { question: 'What is PM2.5?', mode: 'jailbreak' })).status === 400);
   check('research gaps are for the AAI team only', [401, 403].includes((await raw('/api/admin/gaps')).status));
   for (const f of ['/tour.js', '/tour/script.json', '/tour/en-hello.mp3', '/tour/ru-you.mp3', '/tour/kk-compare.mp3', '/tour/en-groups.mp3']) check(`tour file ${f}`, (await raw(f)).status === 200);

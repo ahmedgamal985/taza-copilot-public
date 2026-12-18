@@ -187,6 +187,14 @@ const allowed = (ip, bucket, max) => {
   return true;
 };
 let lastGapsRefresh = 0;
+// A signed-in team member who has set their own password, or null. A wrong token counts as a failed sign-in.
+function teamViewer(req, ip) {
+  const sent = req.headers['x-admin-token'];
+  if (!sent) return null;
+  const viewer = failures('adminfail', ip) < maxFails() ? adminUser(req) : null;
+  if (!viewer) { strike('adminfail', ip); return null; }
+  return viewer.must_change ? null : viewer;
+}
 // Wrong sign-ins allowed per address per minute (the Super Admin can set 3–20 on the admin page)
 const maxFails = () => cfg.site().login_failures_per_minute ?? 5;
 // Only the start of an address goes to the activity log (enough to spot an attack, not to identify a person)
@@ -669,13 +677,12 @@ data: ${JSON.stringify(data)}
     }
     if (url.pathname === '/api/stats') {
       if (!allowed(ip, 'stats', 30)) return send(req, res, 429, { error: 'Too many requests, wait a minute.' });
-      // The raw text of unanswered questions is private: only the AAI team (ADMIN_TOKEN) sees it; everyone else sees the count
+      // The dashboard is for the AAI team (signed in on the admin page). Visitors only get the hours saved,
+      // the one number shown on the home page. The text of unanswered questions needs the "gaps" permission.
       const data = stats();
-      const sent = req.headers['x-admin-token'];
-      const viewer = sent && failures('adminfail', ip) < maxFails() ? adminUser(req) : null;
-      if (sent && !viewer) strike('adminfail', ip);
-      const admin = cfg.can(viewer, 'gaps') && !viewer.must_change;
-      return send(req, res, 200, admin || !data.unanswered ? data : { ...data, unanswered: undefined, unanswered_count: data.unanswered.length });
+      const viewer = teamViewer(req, ip);
+      if (!viewer) return send(req, res, 200, { time_saved: data.time_saved ? { hours: data.time_saved.hours } : null });
+      return send(req, res, 200, cfg.can(viewer, 'gaps') || !data.unanswered ? data : { ...data, unanswered: undefined, unanswered_count: data.unanswered.length });
     }
     // ---------- Share, policy brief, feedback ----------
     if (url.pathname === '/api/share' && req.method === 'POST') {
@@ -1125,6 +1132,7 @@ data: ${JSON.stringify(data)}
     // Latest accuracy test (scripts/eval.mjs): public summary and the questions with expected facts
     if (url.pathname === '/api/eval') {
       if (!allowed(ip, 'stats', 30)) return send(req, res, 429, { error: 'Too many requests, wait a minute.' });
+      if (!teamViewer(req, ip)) return send(req, res, 200, { available: false }); // part of the team dashboard
       return send(req, res, 200, evalSummary());
     }
     const st = url.pathname.match(/^\/api\/station\/(\d{1,9})$/);

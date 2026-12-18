@@ -301,6 +301,8 @@
     dots.innerHTML = script.steps.map(() => '<i></i>').join('');
     for (stepIdx = 0; stepIdx < script.steps.length && running; stepIdx++) {
       skip = false;
+      // A step about a page whose menu item is hidden for this visitor (team-only, or turned off) is skipped
+      if (document.querySelector(`#menu [data-view="${script.steps[stepIdx]}"]`)?.hidden) continue;
       dots.querySelectorAll('i').forEach((d, k) => d.classList.toggle('on', k <= stepIdx));
       const text = script[lang][stepIdx];
       bar.querySelector('.tour-caption').textContent = text;

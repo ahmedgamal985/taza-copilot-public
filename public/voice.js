@@ -138,6 +138,7 @@ const clientTools = {
   },
   async open_page({ page }) {
     if (!PAGES.includes(page)) return;
+    if (document.querySelector(`#menu [data-view="${page}"]`)?.hidden) return 'That page is not available here. Answer the question in the chat instead.';
     window.taza.closeStation();
     if (page === 'ask') { window.taza.show('ask', true); hidePointer(); return; }
     await viaMenu(page);

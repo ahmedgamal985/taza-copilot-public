@@ -456,6 +456,8 @@ menu.addEventListener('click', e => {
 });
 
 function show(view, keep) {
+  // A page whose menu item is hidden (team-only, or turned off by the AAI team) cannot be opened from a link either
+  if (document.querySelector(`#menu [data-view="${view}"]`)?.hidden) view = 'ask';
   currentView = view;
   document.querySelectorAll('.view').forEach(s => { s.hidden = s.id !== `view-${view}`; });
   if (view === 'ask' && !keep) { $('#q').value = ''; $('#result').innerHTML = ''; lastAnswer = null; $('#q').focus(); }
@@ -1160,9 +1162,16 @@ const usd = v => v == null ? '–' : v === 0 ? t('d_free') : `$${v < 0.01 ? v.to
 
 // Set when a team member signed in on the admin page in this tab (never taken from the URL: a URL ends up in history and logs)
 const adminToken = (() => { try { return sessionStorage.getItem('taza-admin') || ''; } catch { return ''; } })();
+// The accuracy dashboard is for the AAI team: its menu item only appears after signing in on the admin page
+document.querySelectorAll('[data-view="dashboard"]').forEach(b => { b.hidden = !adminToken; });
+function endTeamSession() {
+  try { sessionStorage.removeItem('taza-admin'); } catch {}
+  document.querySelectorAll('[data-view="dashboard"]').forEach(b => { b.hidden = true; });
+  if (currentView === 'dashboard') show('ask');
+}
 // The accuracy test: score, how it was checked, and every question with its expected fact
 async function loadEval() {
-  const e = await fetch('/api/eval').then(r => r.json()).catch(() => ({}));
+  const e = await fetch('/api/eval', { headers: { 'x-admin-token': adminToken } }).then(r => r.json()).catch(() => ({}));
   if (!e.available) { $('#evalBox').innerHTML = ''; return; }
   const date = I18N.date(e.run_at, { year: true });
   $('#evalBox').innerHTML = `
@@ -1186,7 +1195,7 @@ async function loadGaps(refresh = false) {
     $('#gapsList').innerHTML = `<li class="muted">${esc(t('gp_loading'))}</li>`;
     gaps = await fetch(`/api/admin/gaps${refresh ? '?refresh=1' : ''}`, { headers: { 'x-admin-token': adminToken } }).then(r => {
       // An expired sign-in: forget it, so it is not sent again on every visit
-      if (r.status === 401) { try { sessionStorage.removeItem('taza-admin'); } catch {} $('#gapsBox').hidden = true; $('#addResearch').hidden = true; return null; }
+      if (r.status === 401) { endTeamSession(); $('#gapsBox').hidden = true; $('#addResearch').hidden = true; return null; }
       return r.json();
     }).catch(() => ({ error: t('req_failed') }));
     if (!gaps) return;
@@ -1210,6 +1219,7 @@ async function loadStats() {
   loadGaps();
   $('#addResearch').hidden = !adminToken;
   const s = await fetch('/api/stats', { headers: adminToken ? { 'x-admin-token': adminToken } : {} }).then(r => r.json());
+  if (!('questions' in s)) { endTeamSession(); return; } // the sign-in has ended: only the public numbers came back
   if (!s.questions) { $('#stats').innerHTML = `<p class="muted">${esc(t('d_empty'))}</p>`; $('#unanswered').innerHTML = ''; return; }
   const ts = s.time_saved;
   const hero = ts ? `<div class="stat saved"><b>⏱ ${esc(String(ts.hours))} ${esc(t('d_hours'))}</b><span>${esc(t('d_saved'))}</span>
@@ -1281,7 +1291,7 @@ document.addEventListener('taza:lang', renderOnline);
 renderOnline();
 
 // ---------- Settings the AAI team changes on the admin page: a notice for visitors, and the model menu ----------
-let siteConfig = { visitor_models: true, notice: {} };
+let siteConfig = { visitor_models: false, notice: {} };
 function renderNotice() {
   const text = siteConfig.notice?.[I18N.lang] || siteConfig.notice?.en || '';
   let box = document.getElementById('siteNotice');
@@ -1295,7 +1305,8 @@ function renderNotice() {
 }
 fetch('/api/config').then(r => r.json()).then(c => {
   siteConfig = c || siteConfig;
-  if (siteConfig.visitor_models === false) document.querySelectorAll('[data-view="ai"]').forEach(b => { b.hidden = true; });
+  // The model menu is shown only when the AAI team turns it on (Site settings on the admin page)
+  document.querySelectorAll('[data-view="ai"]').forEach(b => { b.hidden = siteConfig.visitor_models !== true; });
   renderNotice();
 }).catch(() => {});
 document.addEventListener('taza:lang', renderNotice);
