@@ -334,6 +334,25 @@ async function answerQuestion(question, { provider, model, userKey, channel = 'w
   return result;
 }
 
+// Tells the user why an AI call failed, without passing on the provider's raw message
+function providerError(err, userKey) {
+  const status = err?.status ?? err?.cause?.status;
+  const msg = String(err?.message || '');
+  if (status === 401 || status === 403 || /rejected the API key|invalid x-api-key|authentication|permission/i.test(msg)) {
+    return userKey ? 'Your API key was rejected. Check the key in the menu (AI model).'
+      : "The site's AI key is not working right now. Add your own API key in the menu (AI model), or try again later.";
+  }
+  if (status === 402 || /returned 402|credit balance|insufficient_quota|billing|exceeded your current quota/i.test(msg)) {
+    return userKey ? 'Your AI account has no credit left. Add credit, or use another key.'
+      : "The site's AI account has no credit left. Add your own API key in the menu (AI model), or try again later.";
+  }
+  if (status === 404 || /returned 404|not_found_error|model.{0,40}(not found|does not exist)/i.test(msg)) {
+    return 'This AI model is not available for this key. Choose another model in the menu (AI model).';
+  }
+  if (status === 429) return 'The AI provider is limiting requests right now. Please try again in a minute.';
+  if (status === 529 || /overloaded/i.test(msg)) return 'The AI provider is overloaded. Please try again in a minute.';
+  return 'The AI provider failed. Please try again in a moment.';
+}
 const validKey = k => (typeof k === 'string' && /^[\x21-\x7e]{10,300}$/.test(k.trim()) ? k.trim() : undefined);
 // On the server's own keys only the cost-controlled choice is allowed: "auto" (Haiku, Sonnet when needed) or Haiku.
 // Any other model needs the user's own key.
@@ -584,7 +603,7 @@ data: ${JSON.stringify(data)}
           ev('final', result);
         } catch (err) {
           if (!(err instanceof BudgetError)) console.error('Answer failed:', err.message);
-          ev('error', { error: err instanceof BudgetError ? "Today's AI budget for the demo is used up. Add your own API key in the menu (AI model), or try tomorrow." : 'The AI provider failed. Please try again in a moment.' });
+          ev('error', { error: err instanceof BudgetError ? "Today's AI budget for the demo is used up. Add your own API key in the menu (AI model), or try tomorrow." : providerError(err, userKey) });
         }
         return res.end();
       }
@@ -593,7 +612,7 @@ data: ${JSON.stringify(data)}
       } catch (err) {
         if (err instanceof BudgetError) return send(req, res, 503, { error: "Today's AI budget for the demo is used up. Add your own API key in the menu (AI model), or try tomorrow." });
         console.error('Answer failed:', err.message);
-        return send(req, res, 502, { error: 'The AI provider failed. Please try again in a moment.' });
+        return send(req, res, 502, { error: providerError(err, userKey) });
       }
     }
     if (url.pathname === '/api/live') {
