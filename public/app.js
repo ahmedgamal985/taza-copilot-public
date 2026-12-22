@@ -147,7 +147,7 @@ async function ask(fromVoice) {
   try {
     const res = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question, stream: true, mode: askMode, provider: choice.provider, model: choice.model || undefined, api_key: choice.keys?.[choice.provider] || undefined }) });
-    if (!res.ok || !res.body) { const e = await res.json().catch(() => ({})); throw new Error(e.error || t('req_failed')); }
+    if (!res.ok || !res.body) { const e = await res.json().catch(() => ({})); throw new Error(I18N.askError(e)); }
     // Read Server-Sent Events from the response body
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '', data = null;
@@ -170,7 +170,7 @@ async function ask(fromVoice) {
           // In claim-check mode the verdict word opens the text; it is shown as a badge at the end instead
           $('#liveText').textContent = live.replace(/\*\*/g, '').replace(/^\s*(SUPPORTED|CONTRADICTED|PARTLY|NOT COVERED)\s*[:：.\-–—]?\s*/i, '').replace(/⚖️?\s*/g, '');
         }
-        else if (type === 'error') throw new Error(ev.error || t('req_failed'));
+        else if (type === 'error') throw new Error(I18N.askError(ev));
         else if (type === 'final') { data = ev; break; }
       }
     }

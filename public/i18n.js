@@ -13,7 +13,7 @@ window.I18N = (() => {
       step1: 'Understanding the question', step2: 'Searching {n} AAI sources in 3 languages',
       step3: 'Reading the most relevant pages', step4: 'Writing the answer with exact quotes',
       answered_in: 'Answered in {s} s', instant: 'Instant answer (asked before)', free_local: 'free (local)', your_key: 'your key',
-      page_n: 'page {p}', answer_to_q: 'answer to question {n}', src_unpublished: 'AAI written answer · not published online', open_source: 'Open source ↗', exact_quote: '✓ exact quote', req_failed: 'Request failed',
+      page_n: 'page {p}', answer_to_q: 'answer to question {n}', src_unpublished: 'AAI written answer · not published online', open_source: 'Open source ↗', exact_quote: '✓ exact quote', limit_minute: "Too many questions at once. Please wait a minute.", limit_day: "You have reached today's limit of questions. Please come back tomorrow.", limit_budget: "Taza has reached today's limit of answers. Please try again tomorrow.", req_failed: 'Request failed',
       map_h1: 'Air now in Almaty', map_lead: "Live PM2.5 from AAI's sensor network.",
       map_loading: 'Loading live data from AAI sensors…',
       map_nokey: 'Live data will appear here once the AAI API key is connected.',
@@ -195,7 +195,7 @@ window.I18N = (() => {
       step1: 'Разбираю вопрос', step2: 'Ищу в {n} источниках AAI на 3 языках',
       step3: 'Читаю самые подходящие страницы', step4: 'Пишу ответ с точными цитатами',
       answered_in: 'Ответ за {s} с', instant: 'Мгновенный ответ (вопрос уже задавали)', free_local: 'бесплатно (локально)', your_key: 'ваш ключ',
-      page_n: 'стр. {p}', answer_to_q: 'ответ на вопрос {n}', src_unpublished: 'письменный ответ AAI · не опубликован онлайн', open_source: 'Открыть источник ↗', exact_quote: '✓ точная цитата', req_failed: 'Запрос не удался',
+      page_n: 'стр. {p}', answer_to_q: 'ответ на вопрос {n}', src_unpublished: 'письменный ответ AAI · не опубликован онлайн', open_source: 'Открыть источник ↗', exact_quote: '✓ точная цитата', limit_minute: "Слишком много вопросов подряд. Подождите минуту.", limit_day: "Вы достигли дневного лимита вопросов. Пожалуйста, возвращайтесь завтра.", limit_budget: "Taza исчерпал дневной лимит ответов. Пожалуйста, попробуйте завтра.", req_failed: 'Запрос не удался',
       map_h1: 'Воздух в Алматы сейчас', map_lead: 'PM2.5 в реальном времени с датчиков AAI.',
       map_loading: 'Загружаю данные с датчиков AAI…',
       map_nokey: 'Живые данные появятся здесь после подключения ключа AAI API.',
@@ -378,7 +378,7 @@ window.I18N = (() => {
       step1: 'Сұрақты түсініп жатырмын', step2: 'AAI-дің {n} дереккөзінен 3 тілде іздеп жатырмын',
       step3: 'Ең қажетті беттерді оқып жатырмын', step4: 'Нақты дәйексөздермен жауап жазып жатырмын',
       answered_in: 'Жауап {s} с ішінде', instant: 'Лезде жауап (бұрын сұралған)', free_local: 'тегін (жергілікті)', your_key: 'сіздің кілтіңіз',
-      page_n: '{p}-бет', answer_to_q: '{n}-сұраққа жауап', src_unpublished: 'AAI-дің жазбаша жауабы · онлайн жарияланбаған', open_source: 'Дереккөзді ашу ↗', exact_quote: '✓ нақты дәйексөз', req_failed: 'Сұрау орындалмады',
+      page_n: '{p}-бет', answer_to_q: '{n}-сұраққа жауап', src_unpublished: 'AAI-дің жазбаша жауабы · онлайн жарияланбаған', open_source: 'Дереккөзді ашу ↗', exact_quote: '✓ нақты дәйексөз', limit_minute: "Сұрақтар тым көп. Бір минут күте тұрыңыз.", limit_day: "Бүгінгі сұрақ лимитіне жеттіңіз. Ертең қайта келіңіз.", limit_budget: "Taza бүгінгі жауап лимитіне жетті. Ертең қайталап көріңіз.", req_failed: 'Сұрау орындалмады',
       map_h1: 'Алматыдағы қазіргі ауа', map_lead: 'AAI датчиктерінен PM2.5 нақты уақытта.',
       map_loading: 'AAI датчиктерінен деректер жүктелуде…',
       map_nokey: 'AAI API кілті қосылғаннан кейін деректер осында шығады.',
@@ -567,6 +567,8 @@ window.I18N = (() => {
   }
 
   let lang = 'en'; // English is the main language and is always used when the site opens
+  // The server's reason for refusing a question: limits in the visitor's language, anything else as sent
+  const askError = e => (/^limit_(minute|day|budget)$/.test(e?.code) ? t(e.code) : e?.error || t('req_failed'));
   const t = (key, vars = {}) => {
     const v = S[lang][key] ?? S.en[key] ?? key;
     return typeof v === 'string' ? v.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '') : v;
@@ -599,5 +601,5 @@ window.I18N = (() => {
   };
   const time = d => new Date(d).toLocaleTimeString(lang === 'ru' ? 'ru-RU' : lang === 'kk' ? 'kk-KZ' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
 
-  return { t, set, apply, date, time, plural: (word, n) => plural(lang, word, n), get lang() { return lang; }, LANGS: Object.keys(S) };
+  return { t, askError, set, apply, date, time, plural: (word, n) => plural(lang, word, n), get lang() { return lang; }, LANGS: Object.keys(S) };
 })();

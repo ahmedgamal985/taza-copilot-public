@@ -259,10 +259,10 @@ for (const f of ['/app.js', '/i18n.js', '/voice.js', '/style.css', '/vendor/leaf
   check('guided tour covers every part (22 steps, 3 languages, a clip each)', tour.steps.length >= 22 && ['en', 'ru', 'kk'].every(l => tour[l].length === tour.steps.length && tour.steps.every(s => tour.audio[`${l}-${s}`]))
     && ['whatsapp', 'indrive', 'admin', 'compare', 'outdoor', 'telegram', 'widget'].every(s => tour.steps.includes(s)), `${tour.steps.length} steps`);
   for (const f of ['/tour/en-whatsapp.mp3', '/tour/ru-indrive.mp3', '/tour/kk-sources.mp3']) check(`tour file ${f}`, (await raw(f)).status === 200);
-  // Rate limit: 13 quick invalid questions (no AI cost) → the 13th is refused
+  // Rate limit: 61 quick invalid questions (no AI cost) → the last is refused (60 a minute by default)
   let last;
-  for (let i = 0; i < 13; i++) last = await json('/api/ask', { question: 'x' });
-  check('per-IP rate limit on questions', last.status === 429, `13th request: ${last.status}`);
+  for (let i = 0; i < 61; i++) last = await json('/api/ask', { question: 'x' });
+  check('per-IP rate limit on questions', last.status === 429, `61st request: ${last.status}`);
 }
 
 const failed = results.filter(r => !r.ok);

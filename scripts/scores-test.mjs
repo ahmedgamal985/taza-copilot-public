@@ -43,7 +43,7 @@ let pass = 0, n = 0, cost = 0;
 for (const [id, q, c] of TESTS) {
   if (only && !only.includes(id)) continue;
   n++;
-  if (process.env.LIVE && n > 1) await new Promise(r => setTimeout(r, 6000)); // the site allows 12 questions a minute per user
+  if (process.env.LIVE && n > 1) await new Promise(r => setTimeout(r, 6000)); // stay well under the per-minute limit
   // LIVE=https://… asks the live site itself (its own deploy, cache and data) instead of this checkout's code
   const r = process.env.LIVE
     ? await fetch(`${process.env.LIVE}/api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }) })

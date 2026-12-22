@@ -133,7 +133,7 @@ and call in English, Russian and Kazakh.
   server's keys (`DAILY_BUDGET_USD`, default 5); only `auto`/Haiku on the server key.
 - Behind a reverse proxy set `TRUST_PROXY=1` so limits use the real client IP.
 - The server listens on `127.0.0.1` by default; on a public server set `HOST=0.0.0.0`.
-- Per-visitor daily cap on server-key answers: `DAILY_QUESTIONS_PER_IP` (default 60).
+- Per-visitor daily cap on server-key answers: `DAILY_QUESTIONS_PER_IP` (default 500).
 - Unanswered questions are private: the dashboard shows only their count, unless the AAI team opens
   the site once with `?admin=<ADMIN_TOKEN>` (set `ADMIN_TOKEN` in `.env`).
 - Admin upload: token checked in constant time, 5 wrong tokens a minute then blocked, PDF only

@@ -137,7 +137,7 @@ async function send(question, { voice = false } = {}) {
   draw();
   try {
     const res = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question, stream: true }) });
-    if (!res.ok || !res.body) { const e = await res.json().catch(() => ({})); throw new Error(e.error || t('req_failed')); }
+    if (!res.ok || !res.body) { const e = await res.json().catch(() => ({})); throw new Error(I18N.askError(e)); }
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '', data = null;
     while (!data) {
@@ -152,7 +152,7 @@ async function send(question, { voice = false } = {}) {
         const ev = JSON.parse(payload);
         if (type === 'delta') { live += ev.text; draw(); }
         else if (type === 'reset') { live = ''; draw(); }
-        else if (type === 'error') throw new Error(ev.error || t('req_failed'));
+        else if (type === 'error') throw new Error(I18N.askError(ev));
         else if (type === 'final') { data = ev; break; }
       }
     }

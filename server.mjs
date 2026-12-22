@@ -205,9 +205,19 @@ const failures = (bucket, who) => recentHits(`${bucket}:${who}`).length;
 const strike = (bucket, who) => { const l = recentHits(`${bucket}:${who}`); l.push(Date.now()); hits.set(`${bucket}:${who}`, l); };
 // A strike is recorded before any waiting (so parallel requests cannot all slip past the limit) and taken back on success
 const unstrike = (bucket, who) => { const l = recentHits(`${bucket}:${who}`); l.pop(); hits.set(`${bucket}:${who}`, l); };
-// Per-IP daily cap on AI answers paid by the server's key (one visitor can't use up the whole budget)
+// Default question limits per address. An office or a focus group shares one address, so they are generous;
+// the daily AI budget is what caps the cost. The Super Admin can change all of them on the admin page.
+const QUESTIONS_PER_MINUTE = 60;
+const DAILY_QUESTIONS = Number(process.env.DAILY_QUESTIONS_PER_IP || 500);
+// Refusals carry a code, so the page and the widget show the message in the visitor's language
+const LIMIT_ERRORS = {
+  minute: { code: 'limit_minute', error: 'Too many questions, wait a minute.' },
+  day: { code: 'limit_day', error: "You have reached today's limit of questions. Please come back tomorrow." },
+  budget: { code: 'limit_budget', error: "Taza has reached today's limit of answers. Please try again tomorrow." },
+};
+// Per-IP daily cap on AI answers paid by the server's key
 const daily = new Map();
-function dailyAllowed(ip, max = cfg.site().daily_questions_per_ip ?? Number(process.env.DAILY_QUESTIONS_PER_IP || 60)) {
+function dailyAllowed(ip, max = cfg.site().daily_questions_per_ip ?? DAILY_QUESTIONS) {
   const day = new Date().toISOString().slice(0, 10), d = daily.get(ip);
   if (!d || d.day !== day) { daily.set(ip, { day, n: 1 }); return true; }
   if (d.n >= max) return false;
@@ -629,7 +639,7 @@ const server = createServer(async (req, res) => {
       catch (err) { return send(req, res, 200, { models: [], error: /rejected/.test(err.message) ? 'This API key was rejected.' : 'Could not load the model list.' }); }
     }
     if (url.pathname === '/api/ask' && req.method === 'POST') {
-      if (!allowed(ip, 'ask', cfg.site().questions_per_minute ?? 12)) return send(req, res, 429, { error: 'Too many questions, wait a minute.' });
+      if (!allowed(ip, 'ask', cfg.site().questions_per_minute ?? QUESTIONS_PER_MINUTE)) return send(req, res, 429, LIMIT_ERRORS.minute);
       const body = await readJson(req);
       const { question, stream, mode: askMode } = body;
       // When the Super Admin turns off the model menu, visitors always use the site's own provider, model and key
@@ -644,7 +654,7 @@ const server = createServer(async (req, res) => {
       const prov = provider || defaultProvider();
       const userKey = PROVIDERS[prov].local ? undefined : validKey(api_key); // a user key is never sent to Ollama
       if (!allowedModel(prov, model, userKey)) return send(req, res, 400, { error: 'This model needs your own API key (menu → AI model).' });
-      if (!userKey && !cached(question.trim(), prov, model, mode) && !dailyAllowed(ip)) return send(req, res, 429, { error: 'You have reached today\x27s limit of questions on the demo. Add your own API key in the menu (AI model), or come back tomorrow.' });
+      if (!userKey && !cached(question.trim(), prov, model, mode) && !dailyAllowed(ip)) return send(req, res, 429, LIMIT_ERRORS.day);
       // Streaming: Server-Sent Events over the POST response (stage, delta, final, error)
       if (stream === true) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', ...SECURITY });
@@ -658,14 +668,14 @@ data: ${JSON.stringify(data)}
           ev('final', result);
         } catch (err) {
           if (!(err instanceof BudgetError)) console.error('Answer failed:', err.message);
-          ev('error', { error: err instanceof BudgetError ? "Today's AI budget for the demo is used up. Add your own API key in the menu (AI model), or try tomorrow." : providerError(err, userKey) });
+          ev('error', err instanceof BudgetError ? LIMIT_ERRORS.budget : { error: providerError(err, userKey) });
         }
         return res.end();
       }
       try {
         return send(req, res, 200, await answerQuestion(question, { provider: prov, model, userKey, channel: 'web', mode }));
       } catch (err) {
-        if (err instanceof BudgetError) return send(req, res, 503, { error: "Today's AI budget for the demo is used up. Add your own API key in the menu (AI model), or try tomorrow." });
+        if (err instanceof BudgetError) return send(req, res, 503, LIMIT_ERRORS.budget);
         console.error('Answer failed:', err.message);
         return send(req, res, 502, { error: providerError(err, userKey) });
       }
@@ -948,7 +958,7 @@ data: ${JSON.stringify(data)}
         if (!need('settings')) return;
         return send(req, res, 200, { ai: cfg.aiView(), instructions: cfg.instructionsView(), site: cfg.site(), limits: cfg.LIMITS,
           providers: cfg.AI_PROVIDERS.map(id => ({ id, label: PROVIDERS[id].label, env_key: Boolean(envKey(id)) })),
-          defaults: { login_failures_per_minute: 5, questions_per_minute: 12, daily_questions_per_ip: Number(process.env.DAILY_QUESTIONS_PER_IP || 60), daily_budget_usd: Number(process.env.DAILY_BUDGET_USD || 5) },
+          defaults: { login_failures_per_minute: 5, questions_per_minute: QUESTIONS_PER_MINUTE, daily_questions_per_ip: DAILY_QUESTIONS, daily_budget_usd: Number(process.env.DAILY_BUDGET_USD || 5) },
           spent_today_usd: +spent.usd.toFixed(3) });
       }
       if (url.pathname === '/api/admin/settings/ai' && req.method === 'POST') {
