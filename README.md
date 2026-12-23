@@ -130,7 +130,7 @@ and call in English, Russian and Kazakh.
 - Content-Security-Policy, nosniff, frame blocking, Referrer-Policy, microphone limited to the site.
   Browser libraries are self-hosted (no CDN at run time).
 - POSTs must be same-origin JSON; per-IP rate limits per endpoint; a daily AI budget on the
-  server's keys (`DAILY_BUDGET_USD`, default 5); only `auto`/Haiku on the server key.
+  server's keys (`DAILY_BUDGET_USD`, default 20); only `auto`/Haiku on the server key.
 - Behind a reverse proxy set `TRUST_PROXY=1` so limits use the real client IP.
 - The server listens on `127.0.0.1` by default; on a public server set `HOST=0.0.0.0`.
 - Per-visitor daily cap on server-key answers: `DAILY_QUESTIONS_PER_IP` (default 500).

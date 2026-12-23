@@ -236,8 +236,9 @@ function sameOriginJson(req, type = /^application\/json\b/i) {
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 
-// Daily AI budget on the server's own keys (default $5/day). Questions with a user's own key do not count.
-const budget = () => cfg.site().daily_budget_usd ?? Number(process.env.DAILY_BUDGET_USD || 5);
+// Daily AI budget on the server's own keys (default $20/day). Questions with a user's own key do not count.
+const DAILY_BUDGET = Number(process.env.DAILY_BUDGET_USD || 20);
+const budget = () => cfg.site().daily_budget_usd ?? DAILY_BUDGET;
 const today = () => new Date().toISOString().slice(0, 10);
 let spent = { day: today(), usd: 0 };
 if (existsSync(LOG)) {
@@ -958,7 +959,7 @@ data: ${JSON.stringify(data)}
         if (!need('settings')) return;
         return send(req, res, 200, { ai: cfg.aiView(), instructions: cfg.instructionsView(), site: cfg.site(), limits: cfg.LIMITS,
           providers: cfg.AI_PROVIDERS.map(id => ({ id, label: PROVIDERS[id].label, env_key: Boolean(envKey(id)) })),
-          defaults: { login_failures_per_minute: 5, questions_per_minute: QUESTIONS_PER_MINUTE, daily_questions_per_ip: DAILY_QUESTIONS, daily_budget_usd: Number(process.env.DAILY_BUDGET_USD || 5) },
+          defaults: { login_failures_per_minute: 5, questions_per_minute: QUESTIONS_PER_MINUTE, daily_questions_per_ip: DAILY_QUESTIONS, daily_budget_usd: DAILY_BUDGET },
           spent_today_usd: +spent.usd.toFixed(3) });
       }
       if (url.pathname === '/api/admin/settings/ai' && req.method === 'POST') {
